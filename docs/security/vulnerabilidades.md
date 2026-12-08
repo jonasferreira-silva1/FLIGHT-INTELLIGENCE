@@ -35,7 +35,7 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
 | **`SEC-001`** | `apps/api/src/main.ts` | CORS aberto para qualquer origem (`*`) e ausência de cabeçalhos HTTP defensivos (sem `helmet`). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Restringir CORS à URL do frontend e instalar middleware `helmet`. |
 | **`SEC-002`** | `docker-compose.yml` | Portas do PostgreSQL (`5432`) e Redis (`6379`) expostas no host; credenciais padrão (`rec:rec`) em texto puro; Redis sem senha. | A07:2021 Identification & Auth Failures | **Alta** | `Mitigado` | Portas vinculadas a `127.0.0.1`, rede isolada `flight-network`, Redis com `--requirepass`, `no-new-privileges` e `.env.example`. |
-| **`SEC-003`** | `apps/ml/Dockerfile` / `main.py` | Container FastAPI executando como usuário `root` (UID 0) com desserialização de modelos via `joblib.load()`. | A08:2021 Software & Data Integrity | **Alta** | `Aberto` | Criar usuário sem privilégios (`appuser`) no Dockerfile e restringir permissões no diretório `/app`. |
+| **`SEC-003`** | `apps/ml/Dockerfile` / `main.py` | Container FastAPI executando como usuário `root` (UID 0) com desserialização de modelos via `joblib.load()`. | A08:2021 Software & Data Integrity | **Alta** | `Mitigado` | Multi-stage Dockerfile com `USER appuser` (UID 1001), `/app` somente leitura, `cap_drop: ALL`, `read_only: true` e manifesto SHA-256 *Fail-Closed*. |
 | **`SEC-004`** | Monorepo (`package.json`) | 239 vulnerabilidades em dependências de terceiros identificadas via `pnpm audit` (8 críticas, 105 altas). | A06:2021 Vulnerable & Outdated Components | **Alta** | `Aberto` | Executar auditoria direcionada (SCA), isolar dependências de dev/build e atualizar pacotes com patches. |
 | **`SEC-005`** | `.github/workflows/ci.yml` | Ausência de Security Gates automatizados no pipeline (sem SAST, SCA e Secret Scanning). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Adicionar jobs no GitHub Actions com Gitleaks (segredos), Semgrep (SAST) e pnpm audit/Trivy (SCA). |
 | **`SEC-006`** | `apps/api` (WebSocket) | Gateway Socket.io sem controle de taxa (*Rate Limiting*) ou autenticação para inscrição em salas. | A04:2021 Insecure Design | **Média** | `Aberto` | Implementar limitação de conexões simultâneas e validação de payload em eventos de join. |
@@ -68,12 +68,14 @@ stateDiagram-v2
 ---
 
 ### `SEC-003`: Container de Machine Learning Executando como Root
-* **Local:** `apps/ml/Dockerfile` e `apps/ml/app/main.py`
+* **Local:** `apps/ml/Dockerfile`, `apps/ml/model/train.py`, `apps/ml/app/main.py` e `docker-compose.yml`
 * **Impacto:** O endpoint `/predict` desserializa modelos `.joblib`. Se houver comprometimento de artefatos ou exploração de falhas em bibliotecas como `numpy`/`scikit-learn`, o atacante obtém um shell interativo com UID 0 (root), viabilizando escape de container.
-* **Critério de Aceite da Correção:**
-  1. Inclusão de `RUN useradd -m -u 1001 appuser && USER appuser` no `apps/ml/Dockerfile`.
-  2. Validação de integridade (checksum SHA-256) do arquivo `model.joblib`.
-  3. Execução do container em modo read-only no sistema de arquivos raiz, se aplicável.
+* **Decisões de Engenharia & Critérios de Hardening Aplicados:**
+  1. **Multi-stage & Usuário Sem Privilégios:** Criação de `mlgroup` / `appuser` (UID/GID `1001`) sem shell interativo (`--shell /sbin/nologin`) e execução com `USER appuser`.
+  2. **Sistema de Arquivos Imutável & Mínimo Privilégio:** Permissões `chmod -R a-w,u=rX,g=rX,o= /app` no container, combinadas com `read_only: true`, `tmpfs` (`noexec,nosuid`), `cap_drop: [ALL]` e `no-new-privileges:true` no `docker-compose.yml`.
+  3. **Integridade Criptográfica *Fail-Closed* (SHA-256):** `train.py` gera `model/checksums.json`, e `verify_model_integrity()` valida os hashes com `hmac.compare_digest()` **antes** de chamar `joblib.load()`. Qualquer divergência bloqueia o carregamento antes da desserialização.
+  4. **Documentação Técnica:** Detalhado em [`docs/security/02-hardening-containers-ml.md`](./02-hardening-containers-ml.md) (incluindo trade-off entre SHA-256 local vs formatos sem `pickle` como ONNX/SafeTensors).
+* **Status:** `Mitigado`
 
 ---
 
@@ -104,6 +106,7 @@ stateDiagram-v2
 | 26/11/2026 | Todos | Criação formal da Matriz Viva de Riscos e abertura dos itens `SEC-001` a `SEC-006`. | Equipe DevSecOps |
 | 26/11/2026 | `SEC-002` | Hardening de Infraestrutura: restrição de portas para `127.0.0.1`, isolamento na rede `flight-network`, autenticação no Redis e criação do `.env.example`. | Equipe DevSecOps / `43f8592` |
 | 26/11/2026 | `SEC-002` | Refatoração de Segurança Fail-Closed: remoção de fallback de senhas, validação estrita com `:?` e `no-new-privileges` global. | Equipe DevSecOps / `d2eec25` |
+| 08/12/2026 | `SEC-003` | Hardening do container ML: multi-stage `non-root` (`appuser` UID 1001), `read_only: true`, `cap_drop: ALL` e verificação SHA-256 *Fail-Closed* antes de `joblib.load()`. | Equipe DevSecOps |
 
 ---
 
@@ -128,4 +131,14 @@ d2eec25 fix(infra): aplicar politica fail-closed nas credenciais e no-new-privil
   ```powershell
   PS C:\DEV\aeroport\FLIGHT-INTELLIGENCE> docker compose config -q
   # Exit code: 0 (Sucesso — configuração validada sem expor senhas no código)
+  ```
+
+### Evidência 3: Hardening do Container ML e Verificação SHA-256 (`SEC-003`)
+* **Testes automatizados (`pytest apps/ml/tests/test_security.py -v`):** `4 passed` — valida geração de manifesto SHA-256, bloqueio *Fail-Closed* se `checksums.json` faltar ou se 1 byte de `classifier.joblib` for adulterado (com *spy* provando que `joblib.load()` não é invocado).
+* **Execução isolada do container (`--read-only --cap-drop ALL --security-opt no-new-privileges:true`):**
+  ```text
+  uid=1001(appuser) gid=1001(mlgroup) groups=1001(mlgroup)
+  touch: cannot touch '/app/model/classifier.joblib': Permission denied
+  Modelos de Machine Learning verificados (SHA-256) e carregados com sucesso!
+  {'status': 'healthy', 'models_loaded': True}
   ```

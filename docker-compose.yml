@@ -50,6 +50,11 @@ services:
     # Exposição estrita em loopback (127.0.0.1) para evitar escuta pública em 0.0.0.0
     ports:
       - "127.0.0.1:8000:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped

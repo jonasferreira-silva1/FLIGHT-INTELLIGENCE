@@ -38,3 +38,10 @@ next-env.d.ts
 
 # Projeto Modelo (nao subir para o GitHub)
 modelo-referencia/
+
+# python / ml caches e artefatos locais de treino
+__pycache__/
+*.py[cod]
+.pytest_cache/
+apps/ml/model/*.joblib
+apps/ml/model/checksums.json
