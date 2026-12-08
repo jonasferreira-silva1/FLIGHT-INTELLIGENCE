@@ -35,7 +35,7 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
 | **`SEC-001`** | `apps/api/src/main.ts` | CORS aberto para qualquer origem (`*`) e ausência de cabeçalhos HTTP defensivos (sem `helmet`). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Restringir CORS à URL do frontend e instalar middleware `helmet`. |
 | **`SEC-002`** | `docker-compose.yml` | Portas do PostgreSQL (`5432`) e Redis (`6379`) expostas no host; credenciais padrão (`rec:rec`) em texto puro; Redis sem senha. | A07:2021 Identification & Auth Failures | **Alta** | `Mitigado` | Portas vinculadas a `127.0.0.1`, rede isolada `flight-network`, Redis com `--requirepass`, `no-new-privileges` e `.env.example`. |
-| **`SEC-003`** | `apps/ml/Dockerfile` / `main.py` | Container FastAPI executando como usuário `root` (UID 0) com desserialização de modelos via `joblib.load()`. | A08:2021 Software & Data Integrity | **Alta** | `Mitigado` | Multi-stage Dockerfile com `USER appuser` (UID 1001), `/app` somente leitura, `cap_drop: ALL`, `read_only: true` e manifesto SHA-256 *Fail-Closed*. |
+| **`SEC-003`** | `apps/ml/Dockerfile` / `main.py` | Container FastAPI executando como usuário `root` (UID 0) com desserialização de modelos via `joblib.load()`. | A08:2021 Software & Data Integrity | **Alta** | `Parcialmente mitigado` | Multi-stage `USER appuser` (UID 1001), `read_only: true`, `cap_drop: ALL` e SHA-256 *Fail-Closed* (com suporte a hash via env). Próximo passo: migrar de `pickle`/`joblib` para ONNX/skops ou assinatura externa. |
 | **`SEC-004`** | Monorepo (`package.json`) | 239 vulnerabilidades em dependências de terceiros identificadas via `pnpm audit` (8 críticas, 105 altas). | A06:2021 Vulnerable & Outdated Components | **Alta** | `Aberto` | Executar auditoria direcionada (SCA), isolar dependências de dev/build e atualizar pacotes com patches. |
 | **`SEC-005`** | `.github/workflows/ci.yml` | Ausência de Security Gates automatizados no pipeline (sem SAST, SCA e Secret Scanning). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Adicionar jobs no GitHub Actions com Gitleaks (segredos), Semgrep (SAST) e pnpm audit/Trivy (SCA). |
 | **`SEC-006`** | `apps/api` (WebSocket) | Gateway Socket.io sem controle de taxa (*Rate Limiting*) ou autenticação para inscrição em salas. | A04:2021 Insecure Design | **Média** | `Aberto` | Implementar limitação de conexões simultâneas e validação de payload em eventos de join. |
@@ -73,9 +73,10 @@ stateDiagram-v2
 * **Decisões de Engenharia & Critérios de Hardening Aplicados:**
   1. **Multi-stage & Usuário Sem Privilégios:** Criação de `mlgroup` / `appuser` (UID/GID `1001`) sem shell interativo (`--shell /sbin/nologin`) e execução com `USER appuser`.
   2. **Sistema de Arquivos Imutável & Mínimo Privilégio:** Permissões `chmod -R a-w,u=rX,g=rX,o= /app` no container, combinadas com `read_only: true`, `tmpfs` (`noexec,nosuid`), `cap_drop: [ALL]` e `no-new-privileges:true` no `docker-compose.yml`.
-  3. **Integridade Criptográfica *Fail-Closed* (SHA-256):** `train.py` gera `model/checksums.json`, e `verify_model_integrity()` valida os hashes com `hmac.compare_digest()` **antes** de chamar `joblib.load()`. Qualquer divergência bloqueia o carregamento antes da desserialização.
-  4. **Documentação Técnica:** Detalhado em [`docs/security/02-hardening-containers-ml.md`](./02-hardening-containers-ml.md) (incluindo trade-off entre SHA-256 local vs formatos sem `pickle` como ONNX/SafeTensors).
-* **Status:** `Mitigado`
+  3. **Integridade Criptográfica *Fail-Closed* (SHA-256):** `train.py` gera `model/checksums.json`, e `verify_model_integrity()` valida os hashes com `hmac.compare_digest()` **antes** de chamar `joblib.load()`. Também aceita fixação externa via `ML_CLASSIFIER_SHA256` e `ML_REGRESSOR_SHA256` (que têm precedência sobre o manifesto local).
+  4. **Limitação Conhecida & Trade-off:** Sem variáveis externas, `checksums.json` reside no mesmo diretório dos `.joblib`; portanto, o hash local protege contra corrupção e adulteração quando o manifesto é confiável (ou quando o runtime é `read_only: true`), mas quem tiver escrita nesse caminho alteraria ambos. O fechamento total do `SEC-003` requer migrar para formato sem `pickle` (**ONNX / skops**) ou assinatura criptográfica externa (**Cosign / HMAC**).
+  5. **Documentação Técnica:** Detalhado em [`docs/security/02-hardening-containers-ml.md`](./02-hardening-containers-ml.md).
+* **Status:** `Parcialmente mitigado` (pendente migração de `joblib`/`pickle` para ONNX/skops ou assinatura externa)
 
 ---
 
@@ -134,7 +135,7 @@ d2eec25 fix(infra): aplicar politica fail-closed nas credenciais e no-new-privil
   ```
 
 ### Evidência 3: Hardening do Container ML e Verificação SHA-256 (`SEC-003`)
-* **Testes automatizados (`pytest apps/ml/tests/test_security.py -v`):** `4 passed` — valida geração de manifesto SHA-256, bloqueio *Fail-Closed* se `checksums.json` faltar ou se 1 byte de `classifier.joblib` for adulterado (com *spy* provando que `joblib.load()` não é invocado).
+* **Testes automatizados (`pytest apps/ml/tests/test_security.py -v`):** `5 passed` — valida geração de manifesto SHA-256, bloqueio *Fail-Closed* se `checksums.json` faltar, se 1 byte de `classifier.joblib` for adulterado, e se tanto `.joblib` quanto `checksums.json` local forem alterados quando `ML_CLASSIFIER_SHA256` é fixado externamente (com *spy* provando que `joblib.load()` não é invocado).
 * **Execução isolada do container (`--read-only --cap-drop ALL --security-opt no-new-privileges:true`):**
   ```text
   uid=1001(appuser) gid=1001(mlgroup) groups=1001(mlgroup)

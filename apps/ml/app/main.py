@@ -14,6 +14,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_DIR = os.path.join(BASE_DIR, 'model')
 MODEL_FILES = ('classifier.joblib', 'regressor.joblib')
 CHECKSUMS_FILENAME = 'checksums.json'
+ENV_CHECKSUM_VARS = {
+    'classifier.joblib': 'ML_CLASSIFIER_SHA256',
+    'regressor.joblib': 'ML_REGRESSOR_SHA256',
+}
 
 # Variáveis globais para os modelos
 classifier = None
@@ -32,28 +36,38 @@ def compute_sha256(file_path: str) -> str:
 def verify_model_integrity(model_dir: str = MODEL_DIR) -> dict[str, str]:
     """
     Valida a integridade SHA-256 dos artefatos .joblib antes da desserialização.
-    Implementa política Fail-Closed: aborta antes de chamar joblib.load() se
-    o manifesto estiver ausente, inválido ou se qualquer hash divergir.
+    Prioriza hashes fixados externamente via variáveis de ambiente/secrets
+    (ML_CLASSIFIER_SHA256 / ML_REGRESSOR_SHA256) e usa checksums.json como
+    fallback. Implementa política Fail-Closed antes de chamar joblib.load().
     """
-    checksums_path = os.path.join(model_dir, CHECKSUMS_FILENAME)
-    if not os.path.exists(checksums_path):
-        raise RuntimeError(
-            f"Manifesto de integridade ausente em '{checksums_path}'. "
-            "Carregamento bloqueado (Fail-Closed)."
-        )
+    env_hashes = {
+        filename: os.environ.get(env_var, '').strip()
+        for filename, env_var in ENV_CHECKSUM_VARS.items()
+    }
+    all_from_env = all(env_hashes.values())
 
-    try:
-        with open(checksums_path, 'r', encoding='utf-8') as f:
-            expected_checksums = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(
-            "Manifesto de integridade inválido. Carregamento bloqueado (Fail-Closed)."
-        ) from exc
+    expected_checksums: dict[str, str] = {}
+    if not all_from_env:
+        checksums_path = os.path.join(model_dir, CHECKSUMS_FILENAME)
+        if not os.path.exists(checksums_path):
+            raise RuntimeError(
+                f"Manifesto de integridade ausente em '{checksums_path}'. "
+                "Carregamento bloqueado (Fail-Closed)."
+            )
 
-    if not isinstance(expected_checksums, dict):
-        raise RuntimeError(
-            "Formato inválido do manifesto de integridade. Carregamento bloqueado."
-        )
+        try:
+            with open(checksums_path, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                "Manifesto de integridade inválido. Carregamento bloqueado (Fail-Closed)."
+            ) from exc
+
+        if not isinstance(loaded, dict):
+            raise RuntimeError(
+                "Formato inválido do manifesto de integridade. Carregamento bloqueado."
+            )
+        expected_checksums = loaded
 
     verified_paths: dict[str, str] = {}
     for filename in MODEL_FILES:
@@ -63,7 +77,7 @@ def verify_model_integrity(model_dir: str = MODEL_DIR) -> dict[str, str]:
                 f"Artefato de modelo ausente: '{file_path}'. Execute o script de treino primeiro."
             )
 
-        expected_hash = expected_checksums.get(filename)
+        expected_hash = env_hashes[filename] or expected_checksums.get(filename)
         if not isinstance(expected_hash, str) or len(expected_hash) != 64:
             raise RuntimeError(
                 f"Checksum SHA-256 ausente ou malformado para '{filename}'."

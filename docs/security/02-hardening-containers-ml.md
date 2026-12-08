@@ -48,19 +48,19 @@ flowchart LR
 ### Camada 3: Integridade Criptográfica *Fail-Closed* (SHA-256)
 * Durante o treinamento em [`apps/ml/model/train.py`](../../apps/ml/model/train.py), o script agora gera o manifesto `model/checksums.json` contendo o hash **SHA-256** de `classifier.joblib` e `regressor.joblib`.
 * Antes de chamar `joblib.load()`, a função `verify_model_integrity()` em [`apps/ml/app/main.py`](../../apps/ml/app/main.py):
-  1. Exige a presença do manifesto `checksums.json`;
-  2. Recalcula o SHA-256 de cada arquivo em blocos;
-  3. Compara os hashes em tempo constante com `hmac.compare_digest()`;
-  4. **Falha fechado (Fail-Closed):** Se o manifesto faltar ou se **1 único byte** do modelo for adulterado, levanta `RuntimeError` e bloqueia a chamada ao `joblib.load()`.
+  1. Prioriza hashes fixados externamente via variáveis de ambiente (`ML_CLASSIFIER_SHA256` / `ML_REGRESSOR_SHA256`);
+  2. Caso não definidos externamente, exige a presença do manifesto `checksums.json` gravado na camada imutável da imagem;
+  3. Recalcula o SHA-256 de cada arquivo em blocos e compara em tempo constante com `hmac.compare_digest()`;
+  4. **Falha fechado (Fail-Closed):** Protege contra corrupção e adulteração do artefato quando o manifesto (ou hash externo) é confiável, bloqueando `joblib.load()` com `RuntimeError`.
 
 ---
 
-## 3. Trade-offs e Evoluções Futuras
+## 3. Limitações Conhecidas, Trade-offs e Evoluções Futuras
 
-* **Por que SHA-256 no build é um ganho prático — e qual seu limite?**
-  * *Ganho:* Garante integridade contra adulteração em volumes montados ou alterações pós-build em runtime. Somado ao `read_only: true` e `appuser`, impede que um atacante dentro do container modifique o `.joblib` e force um reload malicioso.
-  * *Limite / Próximo passo:* Se um atacante comprometesse a imagem inteira no registro ou o pipeline de build, poderia regenerar o `checksums.json` junto. Para eliminar por completo a classe de vulnerabilidade de desserialização `pickle`, o próximo degrau de maturidade em produção é exportar modelos para formatos estritamente de dados (como **ONNX** ou **SafeTensors**) ou assinar os artefatos com chave privada externa (**Cosign / Sigstore**).
-* **Higiene SAST adicional:** Substituímos `hashlib.md5()` em `get_callsign_hash_value()` por `hashlib.sha256()`, eliminando uso de algoritmo criptográfico fraco e evitando alertas desnecessários em ferramentas SAST (Semgrep/Bandit).
+* **Limitação do `checksums.json` co-localizado (por que `SEC-003` fica como `Parcialmente mitigado`):**
+  * *O problema:* Sem injeção externa de hash, `checksums.json` fica no mesmo diretório dos `.joblib`. Quem tiver permissão de escrita naquele local conseguiria alterar ambos os arquivos. Em runtime, `read_only: true` e `chmod a-w` fecham a escrita dentro do container, e as variáveis `ML_CLASSIFIER_SHA256` / `ML_REGRESSOR_SHA256` permitem ancorar os hashes fora do diretório do modelo.
+  * *O que fecha a vulnerabilidade na raiz:* Mesmo com hash SHA-256, `joblib` ainda depende de `pickle`. Para eliminar a classe de RCE por desserialização e marcar `SEC-003` como totalmente mitigado, o próximo passo é **migrar os modelos para formatos sem execução de código (`ONNX` ou `skops`)** ou adotar **assinatura criptográfica externa dos artefatos (`Cosign` ou HMAC com chave fora do container)**.
+* **Higiene SAST adicional:** Substituição de `hashlib.md5()` em `get_callsign_hash_value()` por `hashlib.sha256()`, eliminando uso de algoritmo fraco e reduzindo falsos positivos em scanners SAST (Semgrep/Bandit).
 
 ---
 
@@ -70,4 +70,5 @@ Criamos a suíte [`apps/ml/tests/test_security.py`](../../apps/ml/tests/test_sec
 1. Geração correta de `classifier.joblib`, `regressor.joblib` e manifesto `checksums.json` SHA-256.
 2. Bloqueio **Fail-Closed** quando `checksums.json` está ausente (provando via *spy* que `joblib.load()` não é invocado).
 3. Bloqueio **Fail-Closed** quando 1 byte de `classifier.joblib` é adulterado (provando que `joblib.load()` nunca é chamado sobre arquivo corrompido).
-4. Carregamento íntegro e resposta saudável nos fluxos `/health` e `/predict` sem vazamento de detalhes internos de exceção.
+4. Bloqueio **Fail-Closed** com `ML_CLASSIFIER_SHA256` externo mesmo quando um atacante adultera tanto `.joblib` quanto `checksums.json` local.
+5. Carregamento íntegro e resposta saudável nos fluxos `/health` e `/predict` sem vazamento de detalhes internos de exceção.

@@ -68,6 +68,36 @@ def test_fail_closed_when_model_tampered_blocks_deserialization(tmp_path, monkey
     assert called is False
 
 
+def test_external_env_hash_blocks_even_if_both_model_and_manifest_tampered(tmp_path, monkeypatch):
+    original_checksums = train_models(output_dir=str(tmp_path))
+    monkeypatch.setenv('ML_CLASSIFIER_SHA256', original_checksums['classifier.joblib'])
+    monkeypatch.setenv('ML_REGRESSOR_SHA256', original_checksums['regressor.joblib'])
+
+    # Atacante altera o .joblib E também atualiza o checksums.json local
+    classifier_path = tmp_path / 'classifier.joblib'
+    tampered_bytes = b'malicious-payload' + classifier_path.read_bytes()[17:]
+    classifier_path.write_bytes(tampered_bytes)
+
+    forged_hash = ml_main.compute_sha256(str(classifier_path))
+    (tmp_path / CHECKSUMS_FILENAME).write_text(
+        json.dumps({**original_checksums, 'classifier.joblib': forged_hash}),
+        encoding='utf-8',
+    )
+
+    called = False
+
+    def spy_joblib_load(_path):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(joblib, 'load', spy_joblib_load)
+
+    with pytest.raises(RuntimeError, match='Falha de integridade SHA-256'):
+        ml_main.load_models(model_dir=str(tmp_path))
+
+    assert called is False
+
+
 def test_load_models_and_predict_endpoints_succeed(tmp_path):
     train_models(output_dir=str(tmp_path))
     ml_main.classifier = None
