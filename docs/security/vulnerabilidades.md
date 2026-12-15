@@ -33,24 +33,26 @@ stateDiagram-v2
 
 | ID | Componente / Onde | Descrição do Risco | OWASP Top 10 | Severidade | Status | Mitigação Planejada |
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
-| **`SEC-001`** | `apps/api/src/main.ts` | CORS aberto para qualquer origem (`*`) e ausência de cabeçalhos HTTP defensivos (sem `helmet`). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Restringir CORS à URL do frontend e instalar middleware `helmet`. |
+| **`SEC-001`** | `apps/api/src/main.ts` | CORS aberto para qualquer origem (`*`) e ausência de cabeçalhos HTTP defensivos (sem `helmet`). | A05:2021 Security Misconfiguration | **Média** | `Mitigado` | CORS restrito via `CORS_ORIGINS`/`FRONTEND_URL` (*Fail-Closed* em produção), middleware `helmet()`, `ValidationPipe` global, `ParseUUIDPipe` e Swagger desabilitado em prod. |
 | **`SEC-002`** | `docker-compose.yml` | Portas do PostgreSQL (`5432`) e Redis (`6379`) expostas no host; credenciais padrão (`rec:rec`) em texto puro; Redis sem senha. | A07:2021 Identification & Auth Failures | **Alta** | `Mitigado` | Portas vinculadas a `127.0.0.1`, rede isolada `flight-network`, Redis com `--requirepass`, `no-new-privileges` e `.env.example`. |
 | **`SEC-003`** | `apps/ml/Dockerfile` / `main.py` | Container FastAPI executando como usuário `root` (UID 0) com desserialização de modelos via `joblib.load()`. | A08:2021 Software & Data Integrity | **Alta** | `Parcialmente mitigado` | Multi-stage `USER appuser` (UID 1001), `read_only: true`, `cap_drop: ALL` e SHA-256 *Fail-Closed* (com suporte a hash via env). Próximo passo: migrar de `pickle`/`joblib` para ONNX/skops ou assinatura externa. |
 | **`SEC-004`** | Monorepo (`package.json`) | 239 vulnerabilidades em dependências de terceiros identificadas via `pnpm audit` (8 críticas, 105 altas). | A06:2021 Vulnerable & Outdated Components | **Alta** | `Aberto` | Executar auditoria direcionada (SCA), isolar dependências de dev/build e atualizar pacotes com patches. |
 | **`SEC-005`** | `.github/workflows/ci.yml` | Ausência de Security Gates automatizados no pipeline (sem SAST, SCA e Secret Scanning). | A05:2021 Security Misconfiguration | **Média** | `Aberto` | Adicionar jobs no GitHub Actions com Gitleaks (segredos), Semgrep (SAST) e pnpm audit/Trivy (SCA). |
-| **`SEC-006`** | `apps/api` (WebSocket) | Gateway Socket.io sem controle de taxa (*Rate Limiting*) ou autenticação para inscrição em salas. | A04:2021 Insecure Design | **Média** | `Aberto` | Implementar limitação de conexões simultâneas e validação de payload em eventos de join. |
+| **`SEC-006`** | `apps/api` (WebSocket) | Gateway Socket.io sem controle de taxa (*Rate Limiting*) ou autenticação para inscrição em salas. | A04:2021 Insecure Design | **Média** | `Mitigado` | HTTP Rate Limiting (`ThrottlerGuard`), CORS restrito no Socket.io, regex de salas (`rec:live` / `flight:*`), limite de conexões/IP e eventos/socket (estado em memória para instância única). |
 
 ---
 
 ## 3. Detalhamento Técnico das Vulnerabilidades
 
 ### `SEC-001`: CORS Irrestrito e Ausência de Cabeçalhos de Segurança
-* **Local:** `apps/api/src/main.ts:10-11`
-* **Impacto:** Qualquer site externo malicioso aberto pelo usuário pode emitir chamadas autenticadas ou consultar a telemetria privada via fetch.
-* **Critério de Aceite da Correção:**
-  1. `app.enableCors({ origin: process.env.FRONTEND_URL, credentials: true })`.
-  2. Inclusão de `app.use(helmet())`.
-  3. Teste automatizado validando a presença dos cabeçalhos `X-Content-Type-Options: nosniff` e bloqueio de origens não autorizadas.
+* **Local:** `apps/api/src/main.ts`, `apps/api/src/security/security.config.ts` e `apps/api/src/flights/flights.gateway.ts`
+* **Impacto:** Qualquer site externo malicioso aberto pelo usuário poderia emitir chamadas ou abrir conexões WebSocket cruzadas para a API.
+* **Decisões de Engenharia & Controles Aplicados:**
+  1. **CORS por Allowlist & *Fail-Closed*:** `getAllowedOrigins()` exige `CORS_ORIGINS` ou `FRONTEND_URL` em produção (retornando lista vazia caso ausente). Aplicado de forma compartilhada no Express HTTP e no Socket.io Gateway.
+  2. **Cabeçalhos Defensivos (`helmet`):** Remoção de `X-Powered-By`, inclusão de `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` e demais headers padrão do Helmet.
+  3. **Sanitização & Redução de Superfície:** `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })`, `ParseUUIDPipe` em parâmetros `:id` e Swagger (`/docs`) restrito fora de produção.
+  4. **Documentação Técnica:** Detalhado em [`docs/security/03-hardening-api-nestjs.md`](./03-hardening-api-nestjs.md).
+* **Status:** `Mitigado`
 
 ---
 
@@ -107,7 +109,8 @@ stateDiagram-v2
 | 26/11/2026 | Todos | Criação formal da Matriz Viva de Riscos e abertura dos itens `SEC-001` a `SEC-006`. | Equipe DevSecOps |
 | 26/11/2026 | `SEC-002` | Hardening de Infraestrutura: restrição de portas para `127.0.0.1`, isolamento na rede `flight-network`, autenticação no Redis e criação do `.env.example`. | Equipe DevSecOps / `43f8592` |
 | 26/11/2026 | `SEC-002` | Refatoração de Segurança Fail-Closed: remoção de fallback de senhas, validação estrita com `:?` e `no-new-privileges` global. | Equipe DevSecOps / `d2eec25` |
-| 08/12/2026 | `SEC-003` | Hardening do container ML: multi-stage `non-root` (`appuser` UID 1001), `read_only: true`, `cap_drop: ALL` e verificação SHA-256 *Fail-Closed* antes de `joblib.load()`. | Equipe DevSecOps |
+| 08/12/2026 | `SEC-003` | Hardening do container ML: multi-stage `non-root` (`appuser` UID 1001), `read_only: true`, `cap_drop: ALL` e verificação SHA-256 *Fail-Closed* antes de `joblib.load()`. | Equipe DevSecOps / `e25a1fa`, `7a54347` |
+| 15/12/2026 | `SEC-001`, `SEC-006` | Hardening da API NestJS: `helmet`, CORS restrito (HTTP + WS), `ValidationPipe`, `ParseUUIDPipe`, `ThrottlerGuard` (429) e validação/rate-limit de salas no WebSocket. | Equipe DevSecOps |
 
 ---
 
@@ -143,3 +146,7 @@ d2eec25 fix(infra): aplicar politica fail-closed nas credenciais e no-new-privil
   Modelos de Machine Learning verificados (SHA-256) e carregados com sucesso!
   {'status': 'healthy', 'models_loaded': True}
   ```
+
+### Evidência 4: Hardening HTTP, CORS, Rate Limiting e WebSocket (`SEC-001` & `SEC-006`)
+* **Testes Unitários (`pnpm --filter api test`):** `4 suites passed, 15 tests passed` (incluindo `security.config.spec.ts` validando *Fail-Closed* em produção e regex de salas).
+* **Testes E2E (`pnpm --filter api test:e2e`):** `3 suites passed, 25 tests passed` (incluindo `test/security.e2e-spec.ts` comprovando headers do Helmet, bloqueio CORS HTTP e WebSocket, `400` para `:id` inválido, rejeição de sala `admin:secret` e HTTP `429 Too Many Requests` no `ThrottlerGuard`).

@@ -31,6 +31,8 @@ services:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-rec}:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}@db:5432/${POSTGRES_DB:-rec_flight}?schema=public
       - REDIS_URL=redis://:${REDIS_PASSWORD:?Defina REDIS_PASSWORD no arquivo .env}@cache:6379
       - PORT=3001
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
       - ML_SERVICE_URL=http://ml:8000
     security_opt:
       - no-new-privileges:true

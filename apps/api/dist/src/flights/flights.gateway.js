@@ -17,37 +17,101 @@ exports.FlightsGateway = void 0;
 const websockets_1 = require("@nestjs/websockets");
 const socket_io_1 = require("socket.io");
 const common_1 = require("@nestjs/common");
+const security_config_1 = require("../security/security.config");
+const MAX_WS_CONNECTIONS_PER_IP = Number(process.env.MAX_WS_CONNECTIONS_PER_IP || 20);
+const MAX_WS_EVENTS_PER_WINDOW = Number(process.env.MAX_WS_EVENTS_PER_WINDOW || 30);
+const WS_RATE_WINDOW_MS = 10000;
+const MAX_ROOMS_PER_SOCKET = 25;
 let FlightsGateway = FlightsGateway_1 = class FlightsGateway {
     constructor() {
         this.logger = new common_1.Logger(FlightsGateway_1.name);
+        this.connectionsByIp = new Map();
+        this.socketEventCounts = new Map();
+    }
+    getClientIp(client) {
+        const forwarded = client.handshake.headers['x-forwarded-for'];
+        if (typeof forwarded === 'string' && forwarded.length > 0) {
+            return forwarded.split(',')[0].trim();
+        }
+        return client.handshake.address || 'unknown';
+    }
+    isRateLimited(clientId) {
+        const now = Date.now();
+        const record = this.socketEventCounts.get(clientId);
+        if (!record || now > record.resetAt) {
+            this.socketEventCounts.set(clientId, {
+                count: 1,
+                resetAt: now + WS_RATE_WINDOW_MS,
+            });
+            return false;
+        }
+        record.count += 1;
+        return record.count > MAX_WS_EVENTS_PER_WINDOW;
     }
     handleConnection(client) {
+        const ip = this.getClientIp(client);
+        const sockets = this.connectionsByIp.get(ip) ?? new Set();
+        if (sockets.size >= MAX_WS_CONNECTIONS_PER_IP) {
+            this.logger.warn(`Limite de conexões WebSocket excedido para IP ${ip}; desconectando ${client.id}.`);
+            client.disconnect(true);
+            return;
+        }
+        sockets.add(client.id);
+        this.connectionsByIp.set(ip, sockets);
         this.logger.log(`Novo cliente conectado via WebSocket: ${client.id}`);
     }
     handleDisconnect(client) {
+        const ip = this.getClientIp(client);
+        const sockets = this.connectionsByIp.get(ip);
+        if (sockets) {
+            sockets.delete(client.id);
+            if (sockets.size === 0) {
+                this.connectionsByIp.delete(ip);
+            }
+        }
+        this.socketEventCounts.delete(client.id);
         this.logger.log(`Cliente desconectado do WebSocket: ${client.id}`);
     }
     handleJoinRoom(data, client) {
-        if (data && data.room) {
-            client.join(data.room);
-            this.logger.debug(`Cliente ${client.id} se inscreveu na sala: ${data.room}`);
+        if (this.isRateLimited(client.id)) {
             return {
-                status: 'ok',
-                message: `Inscrito com sucesso na sala: ${data.room}`,
+                status: 'error',
+                message: 'Limite de eventos WebSocket excedido',
             };
         }
-        return { status: 'error', message: 'Nome da sala inválido' };
+        if (!data || !(0, security_config_1.isValidRoomName)(data.room)) {
+            return { status: 'error', message: 'Nome da sala inválido' };
+        }
+        if (client.rooms.size >= MAX_ROOMS_PER_SOCKET &&
+            !client.rooms.has(data.room)) {
+            return {
+                status: 'error',
+                message: 'Limite máximo de salas atingido',
+            };
+        }
+        client.join(data.room);
+        this.logger.debug(`Cliente ${client.id} se inscreveu na sala: ${data.room}`);
+        return {
+            status: 'ok',
+            message: `Inscrito com sucesso na sala: ${data.room}`,
+        };
     }
     handleLeaveRoom(data, client) {
-        if (data && data.room) {
-            client.leave(data.room);
-            this.logger.debug(`Cliente ${client.id} saiu da sala: ${data.room}`);
+        if (this.isRateLimited(client.id)) {
             return {
-                status: 'ok',
-                message: `Saiu com sucesso da sala: ${data.room}`,
+                status: 'error',
+                message: 'Limite de eventos WebSocket excedido',
             };
         }
-        return { status: 'error', message: 'Nome da sala inválido' };
+        if (!data || !(0, security_config_1.isValidRoomName)(data.room)) {
+            return { status: 'error', message: 'Nome da sala inválido' };
+        }
+        client.leave(data.room);
+        this.logger.debug(`Cliente ${client.id} saiu da sala: ${data.room}`);
+        return {
+            status: 'ok',
+            message: `Saiu com sucesso da sala: ${data.room}`,
+        };
     }
     emitFlightUpdate(flightData) {
         if (!this.server) {
@@ -115,9 +179,7 @@ __decorate([
 ], FlightsGateway.prototype, "handleLeaveRoom", null);
 exports.FlightsGateway = FlightsGateway = FlightsGateway_1 = __decorate([
     (0, websockets_1.WebSocketGateway)({
-        cors: {
-            origin: '*',
-        },
+        cors: (0, security_config_1.buildSocketCorsOptions)(),
     })
 ], FlightsGateway);
 //# sourceMappingURL=flights.gateway.js.map

@@ -1,4 +1,12 @@
-import { Controller, Get, Patch, Delete, Param, Logger } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Patch,
+  Delete,
+  Param,
+  ParseUUIDPipe,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 /**
@@ -60,7 +68,7 @@ export class AlertsController {
    * PATCH /alerts/:id/read
    */
   @Patch(':id/read')
-  async markAsRead(@Param('id') id: string) {
+  async markAsRead(@Param('id', ParseUUIDPipe) id: string) {
     this.logger.debug(`Marcando alerta ${id} como lido.`);
     return this.prisma.alert.update({
       where: { id },

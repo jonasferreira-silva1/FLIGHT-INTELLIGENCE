@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Logger } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Logger } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { FlightsService } from './flights.service';
 
@@ -87,7 +87,7 @@ export class FlightsController {
     description: 'Detalhes do voo retornados com sucesso.',
   })
   @ApiResponse({ status: 404, description: 'Voo não encontrado.' })
-  async getFlightById(@Param('id') id: string) {
+  async getFlightById(@Param('id', ParseUUIDPipe) id: string) {
     this.logger.debug(`Requisitando detalhes do voo ID: ${id}`);
     return this.flightsService.getFlightById(id);
   }
@@ -108,7 +108,7 @@ export class FlightsController {
     description: 'Histórico de trajetórias retornado com sucesso.',
   })
   @ApiResponse({ status: 404, description: 'Voo não encontrado.' })
-  async getFlightStates(@Param('id') id: string) {
+  async getFlightStates(@Param('id', ParseUUIDPipe) id: string) {
     this.logger.debug(`Requisitando histórico de trajetórias do voo ID: ${id}`);
     return this.flightsService.getFlightStates(id);
   }
@@ -129,7 +129,7 @@ export class FlightsController {
     description: 'Predição de atraso retornada com sucesso.',
   })
   @ApiResponse({ status: 404, description: 'Voo não encontrado.' })
-  async getFlightPrediction(@Param('id') id: string) {
+  async getFlightPrediction(@Param('id', ParseUUIDPipe) id: string) {
     this.logger.debug(`Requisitando predição de IA do voo ID: ${id}`);
     return this.flightsService.getFlightPrediction(id);
   }
